@@ -1,0 +1,90 @@
+[
+  {
+    "order": 1,
+    "phase": "phase-1",
+    "priority": "P0-critical",
+    "status": "done",
+    "title": "[Phase 1] Neon Postgres schema, auto-migration & seed data",
+    "body": "## Status\nAlready implemented and verified in `src/db.js`.\n\n## Scope\n- PostgreSQL pool connected to Neon (`DATABASE_URL`).\n- Auto-creates tables (`shop_settings`, `game_types`, `resources`, `staff`, `staff_attendance`, `snacks`, `sessions`, `invoices`, `expenses`).\n- Seeds default shop settings, game types, stations, snacks, and default Owner (`owner`) + sample Staff (`rahul_counter`)."
+  },
+  {
+    "order": 2,
+    "phase": "phase-1",
+    "priority": "P0-critical",
+    "status": "done",
+    "title": "[Phase 1] Shop Setup APIs (Rate Card, Resources, Staff, Snacks, Tax, Details)",
+    "body": "## Status\nAlready implemented and verified in `src/routes/shopSetup.js`.\n\n## Scope\n- CRUD for `/rate-card` with player-count pricing.\n- CRUD, bulk-create, and reorder for `/resources`.\n- CRUD, active toggle, and attendance check-in/out for `/staff`.\n- CRUD and stock in/out for `/snacks`.\n- Read/update for `/tax` and `/details`."
+  },
+  {
+    "order": 3,
+    "phase": "phase-1",
+    "priority": "P0-critical",
+    "status": "done",
+    "title": "[Phase 1] Reports & Invoice APIs (Usage, Daily/Monthly Revenue, Snacks, Timeline, Expenses)",
+    "body": "## Status\nAlready implemented and verified in `src/routes/reports.js`.\n\n## Scope\n- `/usage`, `/daily-revenue`, `/monthly-revenue`, `/snacks`, `/timeline`.\n- `/expenses` list, create, delete.\n- `/invoices/:id` GET, PUT (edit), DELETE."
+  },
+  {
+    "order": 4,
+    "phase": "phase-2",
+    "priority": "P0-critical",
+    "status": "done",
+    "title": "[Phase 2] Session Timer, Billing Desk, Snacks Sale & WebSocket Broadcast",
+    "body": "## Status\nAlready implemented and verified in `src/routes/dashboard.js` and `src/index.js`.\n\n## Scope\n- Start, pause, resume, done, reset, continue, transfer, edit-timer, and customer details sync.\n- Snacks-only sale and invoice generation (discount, payment modes).\n- Real-time `/ws` WebSocket `dashboard:update` broadcasts and public `/api/public/live/:id`."
+  },
+  {
+    "order": 5,
+    "phase": "phase-2",
+    "priority": "P0-critical",
+    "status": "done",
+    "title": "[Phase 2] Authentication & 25-Permission RBAC Middleware",
+    "body": "## Status\nAlready implemented and verified in `src/auth.js` and `src/routes/auth.js`.\n\n## Scope\n- `scryptSync` password hashing and HMAC-SHA256 Bearer tokens.\n- `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/change-password`.\n- `requireAuth` and `requirePermission(...)` guards on Shop Setup and Reports routes."
+  },
+  {
+    "order": 6,
+    "phase": "phase-2",
+    "priority": "P1-high",
+    "status": "done",
+    "title": "[Ops] Render Deployment Prep (/ homepage, /api/ping keep-alive, Husky + Prettier)",
+    "body": "## Status\nAlready implemented and verified in `src/index.js` and `.husky/pre-commit`.\n\n## Scope\n- `GET /` large-text `Server is Alive` HTML page.\n- `GET /api/ping` DB-free keep-alive endpoint.\n- Husky + `lint-staged` + Prettier pre-commit formatting."
+  },
+  {
+    "order": 7,
+    "phase": "phase-2",
+    "priority": "P1-high",
+    "status": "todo",
+    "title": "[Ops] Restrict CORS to Vercel frontend origin & verify Render production deploy",
+    "body": "## Goal\nLock down `cors()` in `src/index.js` using an `ALLOWED_ORIGIN` environment variable on Render.\n\n## Tasks\n- [ ] Support `ALLOWED_ORIGIN` (comma-separated) in `cors({ origin })` with localhost fallback in dev.\n- [ ] Set `DATABASE_URL`, `AUTH_SECRET`, and `ALLOWED_ORIGIN` on Render.\n- [ ] Verify `/`, `/api/ping`, `/api/health`, `/api/auth/login`, and `/ws` over HTTPS/WSS."
+  },
+  {
+    "order": 8,
+    "phase": "phase-3",
+    "priority": "P1-high",
+    "status": "todo",
+    "title": "[Phase 3] Customers & Credit (Khata) Backend APIs",
+    "body": "## Goal\nPersist customer profiles, visit history, and unpaid credit balances in Postgres.\n\n## Tasks\n- [ ] Add `customers` and `customer_credit_ledger` tables in `src/db.js`.\n- [ ] Add `/api/rewards/customers` CRUD and credit settlement endpoints.\n- [ ] Link `Credit` invoice payments in `src/routes/dashboard.js` to customer balance."
+  },
+  {
+    "order": 9,
+    "phase": "phase-3",
+    "priority": "P1-high",
+    "status": "todo",
+    "title": "[Phase 3] Membership Plans (Hours, Wallet, Discount) & Loyalty Points APIs",
+    "body": "## Goal\nSupport prepaid hour packs, wallet top-ups, membership discounts, and loyalty points.\n\n## Tasks\n- [ ] Add `membership_plans`, `customer_memberships`, and `loyalty_rules` tables.\n- [ ] Add `/api/rewards/memberships` and `/api/rewards/loyalty` endpoints.\n- [ ] Apply active membership deductions/points automatically during invoice generation."
+  },
+  {
+    "order": 10,
+    "phase": "phase-3",
+    "priority": "P2-medium",
+    "status": "todo",
+    "title": "[Phase 3] Advanced Bookings & Tournaments Backend APIs",
+    "body": "## Goal\nEnable station reservations and tournament bracket management.\n\n## Tasks\n- [ ] Add `bookings` table with conflict/overlap validation per resource and time slot.\n- [ ] Add `/api/bookings` CRUD and convert-booking-to-session action.\n- [ ] Add `tournaments` and `tournament_participants` tables and endpoints."
+  },
+  {
+    "order": 11,
+    "phase": "phase-4",
+    "priority": "P2-medium",
+    "status": "todo",
+    "title": "[Phase 4] Device Control APIs (PC Lock, TV Lock, Smart Plug)",
+    "body": "## Goal\nControl cafe hardware automatically when sessions start, pause, or stop.\n\n## Tasks\n- [ ] Add `device_integrations` table for PC agent tokens, TV IP/MAC, and Smart Plug webhooks.\n- [ ] Trigger lock/unlock or power on/off hooks on session `start`, `done`, and `continue`.\n- [ ] Add device heartbeat status endpoint."
+  }
+]
