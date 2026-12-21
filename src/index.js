@@ -8,6 +8,8 @@ import authRouter from "./routes/auth.js";
 import shopSetupRouter from "./routes/shopSetup.js";
 import reportsRouter from "./routes/reports.js";
 import createDashboardRouter from "./routes/dashboard.js";
+import adminRouter from "./routes/admin.js";
+import { usageTrackerMiddleware } from "./usageTracker.js";
 
 await initDatabase();
 
@@ -42,6 +44,7 @@ app.use(
   }),
 );
 app.use(express.json({ limit: "5mb" }));
+app.use(usageTrackerMiddleware);
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({
@@ -143,6 +146,7 @@ app.get("/api/public/live/:id", async (req, res, next) => {
 app.use("/api/shop-setup", requireAuth, shopSetupRouter);
 app.use("/api/reports", requireAuth, reportsRouter);
 app.use("/api/dashboard", requireAuth, createDashboardRouter(broadcast));
+app.use("/api/admin", requireAuth, adminRouter);
 
 app.use((err, _req, res, _next) => {
   console.error(err);

@@ -27,16 +27,18 @@ export default function createDashboardRouter(broadcast) {
           `SELECT r.*, g.name AS game_type_name, g.base_rate_per_hr
            FROM resources r
            JOIN game_types g ON g.id = r.game_type_id
-           ORDER BY r.sort_order ASC, r.id ASC`
+           ORDER BY r.sort_order ASC, r.id ASC`,
         ),
-        query(`SELECT * FROM sessions WHERE status IN ('Running', 'Paused') ORDER BY id ASC`),
+        query(
+          `SELECT * FROM sessions WHERE status IN ('Running', 'Paused') ORDER BY id ASC`,
+        ),
         query(
           `SELECT s.*, r.name AS resource_name, g.name AS game_type_name
            FROM sessions s
            JOIN resources r ON r.id = s.resource_id
            JOIN game_types g ON g.id = s.game_type_id
            WHERE s.status = 'Billing'
-           ORDER BY s.ended_at DESC, s.id DESC`
+           ORDER BY s.ended_at DESC, s.id DESC`,
         ),
         query(`SELECT * FROM game_types ORDER BY id ASC`),
         query(`SELECT * FROM snacks WHERE active = TRUE ORDER BY name ASC`),
@@ -46,7 +48,7 @@ export default function createDashboardRouter(broadcast) {
             COALESCE(SUM(cash_amount), 0)::float AS cash,
             COALESCE(SUM(online_amount), 0)::float AS online
            FROM invoices
-           WHERE created_at >= CURRENT_DATE`
+           WHERE created_at >= CURRENT_DATE`,
         ),
         query(`SELECT * FROM tax_config WHERE id = 1`),
         query(`SELECT * FROM shop_settings WHERE id = 1`),
@@ -77,32 +79,51 @@ export default function createDashboardRouter(broadcast) {
         stop_after_min = null,
       } = req.body;
 
-      const resource = (await query(`SELECT * FROM resources WHERE id = $1`, [resource_id])).rows[0];
-      if (!resource) return res.status(404).json({ error: "Station not found" });
-
-      const existing = (
-        await query(
-          `SELECT id FROM sessions WHERE resource_id = $1 AND status IN ('Running', 'Paused')`,
-          [resource_id]
-        )
-      ).rows[0];
-      if (existing) return res.status(400).json({ error: "Station already has an active session" });
-
       const { rows } = await query(
-        `INSERT INTO sessions (resource_id, game_type_id, customer_name, customer_phone, players, started_at, status, stop_after_min)
-         VALUES ($1, $2, $3, $4, $5, NOW(), 'Running', $6) RETURNING *`,
+        `WITH res_row AS (
+           SELECT id, game_type_id FROM resources WHERE id = $1
+         ),
+         active AS (
+           SELECT id FROM sessions WHERE resource_id = $1 AND status IN ('Running', 'Paused') LIMIT 1
+         ),
+         ins AS (
+           INSERT INTO sessions (resource_id, game_type_id, customer_name, customer_phone, players, started_at, status, stop_after_min)
+           SELECT r.id, r.game_type_id, $2, $3, $4, NOW(), 'Running', $5
+           FROM res_row r
+           WHERE NOT EXISTS (SELECT 1 FROM active)
+           RETURNING *
+         ),
+         upd_res AS (
+           UPDATE resources SET status = 'Running'
+           WHERE id IN (SELECT resource_id FROM ins)
+           RETURNING id
+         )
+         SELECT
+           (SELECT COUNT(*)::int FROM res_row) AS resource_exists,
+           (SELECT COUNT(*)::int FROM active) AS already_active,
+           (SELECT row_to_json(ins.*) FROM ins) AS session`,
         [
-          resource_id,
-          resource.game_type_id,
+          Number(resource_id),
           customer_name,
           customer_phone,
           Number(players),
           stop_after_min ? Number(stop_after_min) : null,
-        ]
+        ],
       );
-      await query(`UPDATE resources SET status = 'Running' WHERE id = $1`, [resource_id]);
-      broadcast({ type: "dashboard:update" });
-      res.status(201).json(rows[0]);
+      const r = rows[0];
+      if (!r?.resource_exists)
+        return res.status(404).json({ error: "Station not found" });
+      if (r.already_active || !r.session) {
+        return res
+          .status(400)
+          .json({ error: "Station already has an active session" });
+      }
+      broadcast({
+        type: "dashboard:update",
+        action: "start",
+        session: r.session,
+      });
+      res.status(201).json(r.session);
     } catch (err) {
       next(err);
     }
@@ -111,13 +132,26 @@ export default function createDashboardRouter(broadcast) {
   router.post("/sessions/:id/pause", async (req, res, next) => {
     try {
       const { rows } = await query(
-        `UPDATE sessions SET status = 'Paused', paused_at = NOW()
-         WHERE id = $1 AND status = 'Running' RETURNING *`,
-        [req.params.id]
+        `WITH upd AS (
+           UPDATE sessions SET status = 'Paused', paused_at = NOW()
+           WHERE id = $1 AND status = 'Running'
+           RETURNING *
+         ),
+         upd_res AS (
+           UPDATE resources SET status = 'Paused'
+           WHERE id IN (SELECT resource_id FROM upd)
+           RETURNING id
+         )
+         SELECT * FROM upd`,
+        [req.params.id],
       );
-      if (!rows[0]) return res.status(400).json({ error: "Session is not running" });
-      await query(`UPDATE resources SET status = 'Paused' WHERE id = $1`, [rows[0].resource_id]);
-      broadcast({ type: "dashboard:update" });
+      if (!rows[0])
+        return res.status(400).json({ error: "Session is not running" });
+      broadcast({
+        type: "dashboard:update",
+        action: "pause",
+        session: rows[0],
+      });
       res.json(rows[0]);
     } catch (err) {
       next(err);
@@ -126,21 +160,30 @@ export default function createDashboardRouter(broadcast) {
 
   router.post("/sessions/:id/resume", async (req, res, next) => {
     try {
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
-      if (!s || s.status !== "Paused") {
-        return res.status(400).json({ error: "Session is not paused" });
-      }
-      const extraPause = s.paused_at
-        ? Math.max(0, Math.floor((Date.now() - new Date(s.paused_at).getTime()) / 1000))
-        : 0;
       const { rows } = await query(
-        `UPDATE sessions SET status = 'Running', paused_at = NULL,
-           accumulated_paused_sec = accumulated_paused_sec + $1
-         WHERE id = $2 RETURNING *`,
-        [extraPause, s.id]
+        `WITH upd AS (
+           UPDATE sessions SET
+             status = 'Running',
+             paused_at = NULL,
+             accumulated_paused_sec = accumulated_paused_sec + COALESCE(GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - paused_at))))::int, 0)
+           WHERE id = $1 AND status = 'Paused'
+           RETURNING *
+         ),
+         upd_res AS (
+           UPDATE resources SET status = 'Running'
+           WHERE id IN (SELECT resource_id FROM upd)
+           RETURNING id
+         )
+         SELECT * FROM upd`,
+        [req.params.id],
       );
-      await query(`UPDATE resources SET status = 'Running' WHERE id = $1`, [s.resource_id]);
-      broadcast({ type: "dashboard:update" });
+      if (!rows[0])
+        return res.status(400).json({ error: "Session is not paused" });
+      broadcast({
+        type: "dashboard:update",
+        action: "resume",
+        session: rows[0],
+      });
       res.json(rows[0]);
     } catch (err) {
       next(err);
@@ -151,19 +194,23 @@ export default function createDashboardRouter(broadcast) {
   router.post("/sessions/:id/edit-timer", async (req, res, next) => {
     try {
       const { elapsed_sec } = req.body;
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
+      const s = (
+        await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])
+      ).rows[0];
       if (!s || !["Running", "Paused"].includes(s.status)) {
         return res.status(400).json({ error: "Session is not active" });
       }
       const targetSec = Math.max(0, Number(elapsed_sec || 0));
       const refMs =
-        s.status === "Paused" && s.paused_at ? new Date(s.paused_at).getTime() : Date.now();
+        s.status === "Paused" && s.paused_at
+          ? new Date(s.paused_at).getTime()
+          : Date.now();
       const newStartIso = new Date(
-        refMs - (targetSec + Number(s.accumulated_paused_sec || 0)) * 1000
+        refMs - (targetSec + Number(s.accumulated_paused_sec || 0)) * 1000,
       ).toISOString();
       const { rows } = await query(
         `UPDATE sessions SET started_at = $1 WHERE id = $2 RETURNING *`,
-        [newStartIso, s.id]
+        [newStartIso, s.id],
       );
       broadcast({ type: "dashboard:update" });
       res.json(rows[0]);
@@ -182,7 +229,9 @@ export default function createDashboardRouter(broadcast) {
         accessories_used_json,
         snacks_used_json,
       } = req.body;
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
+      const s = (
+        await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])
+      ).rows[0];
       if (!s) return res.status(404).json({ error: "Session not found" });
 
       const nextAcc = accessories_used_json ?? s.accessories_used_json;
@@ -206,13 +255,17 @@ export default function createDashboardRouter(broadcast) {
           players !== undefined ? Number(players) : null,
           customer_name,
           customer_phone,
-          stop_after_min !== undefined ? (stop_after_min ? Number(stop_after_min) : null) : s.stop_after_min,
+          stop_after_min !== undefined
+            ? stop_after_min
+              ? Number(stop_after_min)
+              : null
+            : s.stop_after_min,
           JSON.stringify(nextAcc),
           JSON.stringify(nextSnacks),
           accCost,
           snacksCost,
           s.id,
-        ]
+        ],
       );
       broadcast({ type: "dashboard:update" });
       res.json(rows[0]);
@@ -224,21 +277,47 @@ export default function createDashboardRouter(broadcast) {
   router.post("/sessions/:id/transfer", async (req, res, next) => {
     try {
       const { to_resource_id } = req.body;
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
-      if (!s) return res.status(404).json({ error: "Session not found" });
-      const target = (await query(`SELECT * FROM resources WHERE id = $1`, [to_resource_id])).rows[0];
-      if (!target || target.status !== "Idle") {
+      const { rows } = await query(
+        `WITH s AS (
+           SELECT * FROM sessions WHERE id = $1 AND status IN ('Running', 'Paused')
+         ),
+         target AS (
+           SELECT id, game_type_id, status FROM resources WHERE id = $2
+         ),
+         upd AS (
+           UPDATE sessions SET resource_id = t.id, game_type_id = t.game_type_id
+           FROM s, target t
+           WHERE sessions.id = s.id AND t.status = 'Idle'
+           RETURNING sessions.*
+         ),
+         old_res AS (
+           UPDATE resources SET status = 'Idle'
+           WHERE id IN (SELECT resource_id FROM s) AND EXISTS (SELECT 1 FROM upd)
+           RETURNING id
+         ),
+         new_res AS (
+           UPDATE resources SET status = (SELECT status FROM s LIMIT 1)
+           WHERE id IN (SELECT resource_id FROM upd)
+           RETURNING id
+         )
+         SELECT
+           (SELECT COUNT(*)::int FROM s) AS session_found,
+           (SELECT status FROM target LIMIT 1) AS target_status,
+           (SELECT row_to_json(upd.*) FROM upd) AS session`,
+        [Number(req.params.id), Number(to_resource_id)],
+      );
+      const r = rows[0];
+      if (!r?.session_found)
+        return res.status(404).json({ error: "Session not found" });
+      if (r.target_status !== "Idle" || !r.session) {
         return res.status(400).json({ error: "Target station is not idle" });
       }
-      const oldResourceId = s.resource_id;
-      const { rows } = await query(
-        `UPDATE sessions SET resource_id = $1, game_type_id = $2 WHERE id = $3 RETURNING *`,
-        [target.id, target.game_type_id, s.id]
-      );
-      await query(`UPDATE resources SET status = 'Idle' WHERE id = $1`, [oldResourceId]);
-      await query(`UPDATE resources SET status = $1 WHERE id = $2`, [s.status, target.id]);
-      broadcast({ type: "dashboard:update" });
-      res.json(rows[0]);
+      broadcast({
+        type: "dashboard:update",
+        action: "transfer",
+        session: r.session,
+      });
+      res.json(r.session);
     } catch (err) {
       next(err);
     }
@@ -246,16 +325,35 @@ export default function createDashboardRouter(broadcast) {
 
   router.post("/sessions/:id/reset", async (req, res, next) => {
     try {
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
-      if (!s) return res.status(404).json({ error: "Session not found" });
-      const elapsedSec = computeElapsedSec(s);
-      await query(
-        `UPDATE sessions SET status = 'Reset', ended_at = NOW(), duration_sec = $1 WHERE id = $2`,
-        [elapsedSec, s.id]
+      const { rows } = await query(
+        `WITH prev AS (
+           SELECT id, resource_id, status FROM sessions
+           WHERE id = $1 AND status IN ('Running', 'Paused', 'Billing')
+         ),
+         upd AS (
+           UPDATE sessions SET
+             status = 'Reset',
+             ended_at = COALESCE(ended_at, NOW()),
+             duration_sec = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (COALESCE(paused_at, ended_at, NOW()) - started_at)))::int - COALESCE(accumulated_paused_sec, 0))
+           WHERE id IN (SELECT id FROM prev)
+           RETURNING id, resource_id
+         ),
+         upd_res AS (
+           UPDATE resources SET status = 'Idle'
+           WHERE id IN (SELECT resource_id FROM prev WHERE status IN ('Running', 'Paused'))
+           RETURNING id
+         )
+         SELECT * FROM upd`,
+        [Number(req.params.id)],
       );
-      await query(`UPDATE resources SET status = 'Idle' WHERE id = $1`, [s.resource_id]);
-      broadcast({ type: "dashboard:update" });
-      res.json({ ok: true });
+      if (!rows[0]) return res.status(404).json({ error: "Session not found" });
+      broadcast({
+        type: "dashboard:update",
+        action: "reset",
+        sessionId: rows[0].id,
+        resourceId: rows[0].resource_id,
+      });
+      res.json({ ok: true, id: rows[0].id, resource_id: rows[0].resource_id });
     } catch (err) {
       next(err);
     }
@@ -263,37 +361,84 @@ export default function createDashboardRouter(broadcast) {
 
   router.post("/sessions/:id/done", async (req, res, next) => {
     try {
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
-      if (!s || !["Running", "Paused"].includes(s.status)) {
+      // Single joined read for session + game type + resource name
+      const joined = (
+        await query(
+          `SELECT s.*,
+                  r.name AS resource_name,
+                  g.name AS game_type_name,
+                  to_jsonb(g) AS game_type
+           FROM sessions s
+           JOIN resources r ON r.id = s.resource_id
+           JOIN game_types g ON g.id = s.game_type_id
+           WHERE s.id = $1`,
+          [Number(req.params.id)],
+        )
+      ).rows[0];
+      if (!joined || !["Running", "Paused"].includes(joined.status)) {
         return res.status(400).json({ error: "Session cannot be finished" });
       }
-      const gt = (await query(`SELECT * FROM game_types WHERE id = $1`, [s.game_type_id])).rows[0];
       const extraPause =
-        s.status === "Paused" && s.paused_at
-          ? Math.max(0, Math.floor((Date.now() - new Date(s.paused_at).getTime()) / 1000))
+        joined.status === "Paused" && joined.paused_at
+          ? Math.max(
+              0,
+              Math.floor(
+                (Date.now() - new Date(joined.paused_at).getTime()) / 1000,
+              ),
+            )
           : 0;
-      const totalPaused = Number(s.accumulated_paused_sec || 0) + extraPause;
-      const elapsedSec = computeElapsedSec({ ...s, accumulated_paused_sec: totalPaused, status: "Running" });
-      const gamingCost = computeGamingCost(gt, elapsedSec, s.players, s.started_at);
-      const accCost = computeAccessoriesCost(s.accessories_used_json || [], elapsedSec);
-      const snacksCost = computeSnacksCost(s.snacks_used_json || []);
-
-      const { rows } = await query(
-        `UPDATE sessions SET
-          status = 'Billing',
-          ended_at = NOW(),
-          paused_at = NULL,
-          accumulated_paused_sec = $1,
-          duration_sec = $2,
-          gaming_cost = $3,
-          accessories_cost = $4,
-          snacks_cost = $5
-         WHERE id = $6 RETURNING *`,
-        [totalPaused, elapsedSec, gamingCost, accCost, snacksCost, s.id]
+      const totalPaused =
+        Number(joined.accumulated_paused_sec || 0) + extraPause;
+      const elapsedSec = computeElapsedSec({
+        ...joined,
+        accumulated_paused_sec: totalPaused,
+        status: "Running",
+      });
+      const gamingCost = computeGamingCost(
+        joined.game_type,
+        elapsedSec,
+        joined.players,
+        joined.started_at,
       );
-      await query(`UPDATE resources SET status = 'Idle' WHERE id = $1`, [s.resource_id]);
-      broadcast({ type: "dashboard:update" });
-      res.json(rows[0]);
+      const accCost = computeAccessoriesCost(
+        joined.accessories_used_json || [],
+        elapsedSec,
+      );
+      const snacksCost = computeSnacksCost(joined.snacks_used_json || []);
+
+      // Single atomic CTE write for session + resource
+      const { rows } = await query(
+        `WITH upd AS (
+           UPDATE sessions SET
+             status = 'Billing',
+             ended_at = NOW(),
+             paused_at = NULL,
+             accumulated_paused_sec = $1,
+             duration_sec = $2,
+             gaming_cost = $3,
+             accessories_cost = $4,
+             snacks_cost = $5
+           WHERE id = $6 RETURNING *
+         ),
+         upd_res AS (
+           UPDATE resources SET status = 'Idle'
+           WHERE id IN (SELECT resource_id FROM upd)
+           RETURNING id
+         )
+         SELECT * FROM upd`,
+        [totalPaused, elapsedSec, gamingCost, accCost, snacksCost, joined.id],
+      );
+      const billingRow = {
+        ...rows[0],
+        resource_name: joined.resource_name,
+        game_type_name: joined.game_type_name,
+      };
+      broadcast({
+        type: "dashboard:update",
+        action: "done",
+        session: billingRow,
+      });
+      res.json(billingRow);
     } catch (err) {
       next(err);
     }
@@ -302,26 +447,49 @@ export default function createDashboardRouter(broadcast) {
   // Recover an accidental Done
   router.post("/sessions/:id/continue", async (req, res, next) => {
     try {
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
-      if (!s || s.status !== "Billing") {
-        return res.status(400).json({ error: "Session is not in billing queue" });
-      }
-      const resource = (await query(`SELECT * FROM resources WHERE id = $1`, [s.resource_id])).rows[0];
-      if (!resource || resource.status !== "Idle") {
-        return res.status(400).json({ error: "Original station is currently occupied" });
-      }
-      const extraPause = s.ended_at
-        ? Math.max(0, Math.floor((Date.now() - new Date(s.ended_at).getTime()) / 1000))
-        : 0;
       const { rows } = await query(
-        `UPDATE sessions SET status = 'Running', ended_at = NULL,
-           accumulated_paused_sec = accumulated_paused_sec + $1
-         WHERE id = $2 RETURNING *`,
-        [extraPause, s.id]
+        `WITH s AS (
+           SELECT * FROM sessions WHERE id = $1 AND status = 'Billing'
+         ),
+         r AS (
+           SELECT id, status FROM resources WHERE id IN (SELECT resource_id FROM s)
+         ),
+         upd AS (
+           UPDATE sessions SET
+             status = 'Running',
+             ended_at = NULL,
+             accumulated_paused_sec = accumulated_paused_sec + COALESCE(GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - ended_at))))::int, 0)
+           WHERE id IN (SELECT id FROM s)
+             AND EXISTS (SELECT 1 FROM r WHERE status = 'Idle')
+           RETURNING *
+         ),
+         upd_res AS (
+           UPDATE resources SET status = 'Running'
+           WHERE id IN (SELECT resource_id FROM upd)
+           RETURNING id
+         )
+         SELECT
+           (SELECT COUNT(*)::int FROM s) AS in_billing,
+           (SELECT status FROM r LIMIT 1) AS resource_status,
+           (SELECT row_to_json(upd.*) FROM upd) AS session`,
+        [Number(req.params.id)],
       );
-      await query(`UPDATE resources SET status = 'Running' WHERE id = $1`, [s.resource_id]);
-      broadcast({ type: "dashboard:update" });
-      res.json(rows[0]);
+      const r = rows[0];
+      if (!r?.in_billing)
+        return res
+          .status(400)
+          .json({ error: "Session is not in billing queue" });
+      if (r.resource_status !== "Idle" || !r.session) {
+        return res
+          .status(400)
+          .json({ error: "Original station is currently occupied" });
+      }
+      broadcast({
+        type: "dashboard:update",
+        action: "continue",
+        session: r.session,
+      });
+      res.json(r.session);
     } catch (err) {
       next(err);
     }
@@ -331,19 +499,23 @@ export default function createDashboardRouter(broadcast) {
   router.post("/sessions/:id/edit-timer", async (req, res, next) => {
     try {
       const { elapsed_sec } = req.body;
-      const s = (await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])).rows[0];
+      const s = (
+        await query(`SELECT * FROM sessions WHERE id = $1`, [req.params.id])
+      ).rows[0];
       if (!s || !["Running", "Paused"].includes(s.status)) {
         return res.status(400).json({ error: "Session is not active" });
       }
       const targetSec = Math.max(0, Number(elapsed_sec || 0));
       const refMs =
-        s.status === "Paused" && s.paused_at ? new Date(s.paused_at).getTime() : Date.now();
+        s.status === "Paused" && s.paused_at
+          ? new Date(s.paused_at).getTime()
+          : Date.now();
       const newStartIso = new Date(
-        refMs - (targetSec + Number(s.accumulated_paused_sec || 0)) * 1000
+        refMs - (targetSec + Number(s.accumulated_paused_sec || 0)) * 1000,
       ).toISOString();
       const { rows } = await query(
         `UPDATE sessions SET started_at = $1 WHERE id = $2 RETURNING *`,
-        [newStartIso, s.id]
+        [newStartIso, s.id],
       );
       broadcast({ type: "dashboard:update" });
       res.json(rows[0]);
@@ -369,24 +541,39 @@ export default function createDashboardRouter(broadcast) {
       } = req.body;
 
       if (!session_ids.length) {
-        return res.status(400).json({ error: "Select at least one session to bill" });
+        return res
+          .status(400)
+          .json({ error: "Select at least one session to bill" });
       }
 
       await client.query("BEGIN");
       const sessions = (
-        await client.query(`SELECT * FROM sessions WHERE id = ANY($1::int[]) AND status = 'Billing'`, [
-          session_ids,
-        ])
+        await client.query(
+          `SELECT * FROM sessions WHERE id = ANY($1::int[]) AND status = 'Billing'`,
+          [session_ids],
+        )
       ).rows;
       if (!sessions.length) {
         await client.query("ROLLBACK");
-        return res.status(400).json({ error: "No valid billing sessions found" });
+        return res
+          .status(400)
+          .json({ error: "No valid billing sessions found" });
       }
 
-      const tax = (await client.query(`SELECT * FROM tax_config WHERE id = 1`)).rows[0];
-      const playSum = sessions.reduce((sum, s) => sum + Number(s.gaming_cost), 0);
-      const accSum = sessions.reduce((sum, s) => sum + Number(s.accessories_cost), 0);
-      const snacksSum = sessions.reduce((sum, s) => sum + Number(s.snacks_cost), 0);
+      const tax = (await client.query(`SELECT * FROM tax_config WHERE id = 1`))
+        .rows[0];
+      const playSum = sessions.reduce(
+        (sum, s) => sum + Number(s.gaming_cost),
+        0,
+      );
+      const accSum = sessions.reduce(
+        (sum, s) => sum + Number(s.accessories_cost),
+        0,
+      );
+      const snacksSum = sessions.reduce(
+        (sum, s) => sum + Number(s.snacks_cost),
+        0,
+      );
 
       const eligibleBase =
         (discount_on?.play !== false ? playSum : 0) +
@@ -445,7 +632,7 @@ export default function createDashboardRouter(broadcast) {
           taxAmount,
           totalAmount,
           invStatus,
-        ]
+        ],
       );
       const invoice = invRes.rows[0];
 
@@ -454,7 +641,11 @@ export default function createDashboardRouter(broadcast) {
         for (const item of s.snacks_used_json || []) {
           const qty = Number(item.qty || 1);
           const dbSnack = item.snack_id
-            ? (await client.query(`SELECT * FROM snacks WHERE id = $1`, [item.snack_id])).rows[0]
+            ? (
+                await client.query(`SELECT * FROM snacks WHERE id = $1`, [
+                  item.snack_id,
+                ])
+              ).rows[0]
             : null;
           await client.query(
             `INSERT INTO invoice_snacks (invoice_id, snack_id, snack_name, qty, unit_sale_price, unit_purchase_price, line_total)
@@ -467,16 +658,16 @@ export default function createDashboardRouter(broadcast) {
               Number(item.sale_price),
               Number(dbSnack?.purchase_price ?? 0),
               Number(item.sale_price) * qty,
-            ]
+            ],
           );
           if (dbSnack?.is_inventory) {
             await client.query(
               `UPDATE snacks SET stock_qty = GREATEST(0, stock_qty - $1) WHERE id = $2`,
-              [qty, dbSnack.id]
+              [qty, dbSnack.id],
             );
             await client.query(
               `INSERT INTO snack_stock_logs (snack_id, change_qty, reason, note) VALUES ($1, $2, 'sale', $3)`,
-              [dbSnack.id, -qty, invoiceNo]
+              [dbSnack.id, -qty, invoiceNo],
             );
           }
         }
@@ -484,7 +675,7 @@ export default function createDashboardRouter(broadcast) {
 
       await client.query(
         `UPDATE sessions SET status = 'Completed', invoice_id = $1 WHERE id = ANY($2::int[])`,
-        [invoice.id, session_ids]
+        [invoice.id, session_ids],
       );
 
       await client.query("COMMIT");
@@ -509,14 +700,18 @@ export default function createDashboardRouter(broadcast) {
         payment_mode = "Cash",
         discount_amount = 0,
       } = req.body;
-      if (!items.length) return res.status(400).json({ error: "Add at least one snack item" });
+      if (!items.length)
+        return res.status(400).json({ error: "Add at least one snack item" });
 
       await client.query("BEGIN");
       const subtotal = items.reduce(
         (sum, i) => sum + Number(i.sale_price) * Number(i.qty || 1),
-        0
+        0,
       );
-      const totalAmount = Math.max(0, Number((subtotal - Number(discount_amount || 0)).toFixed(2)));
+      const totalAmount = Math.max(
+        0,
+        Number((subtotal - Number(discount_amount || 0)).toFixed(2)),
+      );
       const invoiceNo = `SNK-${Date.now().toString().slice(-6)}`;
 
       const invRes = await client.query(
@@ -532,14 +727,17 @@ export default function createDashboardRouter(broadcast) {
           payment_mode === "Online" ? totalAmount : 0,
           Number(discount_amount || 0),
           totalAmount,
-        ]
+        ],
       );
       const invoice = invRes.rows[0];
 
       for (const item of items) {
         const qty = Number(item.qty || 1);
-        const dbSnack = (await client.query(`SELECT * FROM snacks WHERE id = $1`, [item.snack_id]))
-          .rows[0];
+        const dbSnack = (
+          await client.query(`SELECT * FROM snacks WHERE id = $1`, [
+            item.snack_id,
+          ])
+        ).rows[0];
         await client.query(
           `INSERT INTO invoice_snacks (invoice_id, snack_id, snack_name, qty, unit_sale_price, unit_purchase_price, line_total)
            VALUES ($1,$2,$3,$4,$5,$6,$7)`,
@@ -551,16 +749,16 @@ export default function createDashboardRouter(broadcast) {
             Number(item.sale_price),
             Number(dbSnack?.purchase_price ?? 0),
             Number(item.sale_price) * qty,
-          ]
+          ],
         );
         if (dbSnack?.is_inventory) {
           await client.query(
             `UPDATE snacks SET stock_qty = GREATEST(0, stock_qty - $1) WHERE id = $2`,
-            [qty, dbSnack.id]
+            [qty, dbSnack.id],
           );
           await client.query(
             `INSERT INTO snack_stock_logs (snack_id, change_qty, reason, note) VALUES ($1, $2, 'sale', $3)`,
-            [dbSnack.id, -qty, invoiceNo]
+            [dbSnack.id, -qty, invoiceNo],
           );
         }
       }

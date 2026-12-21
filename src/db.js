@@ -5,13 +5,17 @@ import { fileURLToPath } from "url";
 import { hashPassword } from "./auth.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env.local") });
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config({ path: path.resolve(__dirname, "../../.env.local") });
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
 const { Pool } = pg;
 
 if (!process.env.DATABASE_URL) {
-  throw new Error("DATABASE_URL is missing. Run `neon init` or set it in .env.local");
+  throw new Error(
+    "DATABASE_URL is missing. Run `neon init` or set it in .env.local",
+  );
 }
 
 export const pool = new Pool({
@@ -198,77 +202,131 @@ export async function initDatabase() {
     ALTER TABLE expenses ADD COLUMN IF NOT EXISTS payment_type TEXT NOT NULL DEFAULT 'Cash';
   `);
 
-  await query(`INSERT INTO shop_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
-  await query(`INSERT INTO tax_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+  await query(
+    `INSERT INTO shop_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+  );
+  await query(
+    `INSERT INTO tax_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+  );
 
   // Ensure default owner password ('admin123') and staff passwords ('staff123') are seeded if blank
-  const shopAuth = (await query(`SELECT owner_password_hash FROM shop_settings WHERE id = 1`)).rows[0];
+  const shopAuth = (
+    await query(`SELECT owner_password_hash FROM shop_settings WHERE id = 1`)
+  ).rows[0];
   if (!shopAuth?.owner_password_hash) {
-    await query(`UPDATE shop_settings SET owner_username = 'owner', owner_password_hash = $1 WHERE id = 1`, [
-      hashPassword("admin123"),
+    await query(
+      `UPDATE shop_settings SET owner_username = 'owner', owner_password_hash = $1 WHERE id = 1`,
+      [hashPassword("admin123")],
+    );
+  }
+  const blankStaff = (
+    await query(
+      `SELECT id FROM staff WHERE password_hash IS NULL OR password_hash = ''`,
+    )
+  ).rows;
+  for (const st of blankStaff) {
+    await query(`UPDATE staff SET password_hash = $1 WHERE id = $2`, [
+      hashPassword("staff123"),
+      st.id,
     ]);
   }
-  const blankStaff = (await query(`SELECT id FROM staff WHERE password_hash IS NULL OR password_hash = ''`)).rows;
-  for (const st of blankStaff) {
-    await query(`UPDATE staff SET password_hash = $1 WHERE id = $2`, [hashPassword("staff123"), st.id]);
-  }
 
-  const gtCount = Number((await query(`SELECT COUNT(*) AS count FROM game_types`)).rows[0].count);
+  const gtCount = Number(
+    (await query(`SELECT COUNT(*) AS count FROM game_types`)).rows[0].count,
+  );
   if (gtCount === 0) {
     const ps4 = (
       await query(
         `INSERT INTO game_types (name, base_rate_per_hr, accessories_json) VALUES ($1, $2, $3) RETURNING id`,
-        ["PlayStation (PS4)", 80, JSON.stringify([{ name: "Extra Controller", price: 30 }])]
+        [
+          "PlayStation (PS4)",
+          80,
+          JSON.stringify([{ name: "Extra Controller", price: 30 }]),
+        ],
       )
     ).rows[0].id;
     const pc = (
       await query(
         `INSERT INTO game_types (name, base_rate_per_hr) VALUES ($1, $2) RETURNING id`,
-        ["PC/System Game", 80]
+        ["PC/System Game", 80],
       )
     ).rows[0].id;
     const ps5 = (
       await query(
         `INSERT INTO game_types (name, base_rate_per_hr, accessories_json) VALUES ($1, $2, $3) RETURNING id`,
-        ["PlayStation (PS5)", 120, JSON.stringify([{ name: "Extra DualSense", price: 50 }])]
+        [
+          "PlayStation (PS5)",
+          120,
+          JSON.stringify([{ name: "Extra DualSense", price: 50 }]),
+        ],
       )
     ).rows[0].id;
 
-    const r1 = (await query(`INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`, ["PS4 1", ps4, 1])).rows[0].id;
-    const r2 = (await query(`INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`, ["PS4 2", ps4, 2])).rows[0].id;
-    const r3 = (await query(`INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`, ["PC 1", pc, 3])).rows[0].id;
-    const r4 = (await query(`INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`, ["PS5 1", ps5, 4])).rows[0].id;
-    const r5 = (await query(`INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`, ["PS5 2", ps5, 5])).rows[0].id;
+    const r1 = (
+      await query(
+        `INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+        ["PS4 1", ps4, 1],
+      )
+    ).rows[0].id;
+    const r2 = (
+      await query(
+        `INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+        ["PS4 2", ps4, 2],
+      )
+    ).rows[0].id;
+    const r3 = (
+      await query(
+        `INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+        ["PC 1", pc, 3],
+      )
+    ).rows[0].id;
+    const r4 = (
+      await query(
+        `INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+        ["PS5 1", ps5, 4],
+      )
+    ).rows[0].id;
+    const r5 = (
+      await query(
+        `INSERT INTO resources (name, game_type_id, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+        ["PS5 2", ps5, 5],
+      )
+    ).rows[0].id;
 
     // Seed sample staff
     const s1 = (
       await query(
         `INSERT INTO staff (name, username, role, permissions_json) VALUES ($1, $2, $3, $4) RETURNING id`,
-        ["Rahul", "rahul_counter", "Manager", JSON.stringify(["dashboard", "snacks", "reports", "bookings"])]
+        [
+          "Rahul",
+          "rahul_counter",
+          "Manager",
+          JSON.stringify(["dashboard", "snacks", "reports", "bookings"]),
+        ],
       )
     ).rows[0].id;
     await query(
       `INSERT INTO staff_attendance (staff_id, check_in, note) VALUES ($1, NOW() - INTERVAL '4 hours', 'Morning shift')`,
-      [s1]
+      [s1],
     );
 
     // Seed sample snacks
     const sn1 = (
       await query(
         `INSERT INTO snacks (name, is_inventory, sale_price, purchase_price, stock_qty) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        ["Red Bull 250ml", true, 130, 95, 24]
+        ["Red Bull 250ml", true, 130, 95, 24],
       )
     ).rows[0].id;
     const sn2 = (
       await query(
         `INSERT INTO snacks (name, is_inventory, sale_price, purchase_price, stock_qty) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        ["Masala Maggi", false, 60, 20, 0]
+        ["Masala Maggi", false, 60, 20, 0],
       )
     ).rows[0].id;
     const sn3 = (
       await query(
         `INSERT INTO snacks (name, is_inventory, sale_price, purchase_price, stock_qty) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        ["Cold Coffee", false, 80, 25, 0]
+        ["Cold Coffee", false, 80, 25, 0],
       )
     ).rows[0].id;
 
@@ -277,21 +335,21 @@ export async function initDatabase() {
       await query(
         `INSERT INTO invoices (invoice_no, customer_name, customer_phone, payment_mode, cash_amount, online_amount, total_amount, status, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Paid', NOW() - INTERVAL '2 hours') RETURNING id`,
-        ["INV-1001", "Aarav", "9876543210", "Online", 0, 370, 370]
+        ["INV-1001", "Aarav", "9876543210", "Online", 0, 370, 370],
       )
     ).rows[0].id;
     const inv2 = (
       await query(
         `INSERT INTO invoices (invoice_no, customer_name, customer_phone, payment_mode, cash_amount, online_amount, total_amount, status, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'Paid', NOW() - INTERVAL '1 day') RETURNING id`,
-        ["INV-1002", "Vikram", "9811122233", "Cash", 220, 0, 220]
+        ["INV-1002", "Vikram", "9811122233", "Cash", 220, 0, 220],
       )
     ).rows[0].id;
     const inv3 = (
       await query(
         `INSERT INTO invoices (invoice_no, customer_name, customer_phone, payment_mode, cash_amount, online_amount, credit_amount, total_amount, status, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Pending', NOW() - INTERVAL '3 hours') RETURNING id`,
-        ["INV-1003", "Karan", "9822233344", "Credit", 0, 0, 160, 160]
+        ["INV-1003", "Karan", "9822233344", "Credit", 0, 0, 160, 160],
       )
     ).rows[0].id;
 
@@ -299,7 +357,7 @@ export async function initDatabase() {
       `INSERT INTO invoice_snacks (invoice_id, snack_id, snack_name, qty, unit_sale_price, unit_purchase_price, line_total, created_at)
        VALUES ($1, $2, 'Red Bull 250ml', 1, 130, 95, 130, NOW() - INTERVAL '2 hours'),
               ($3, $4, 'Masala Maggi', 1, 60, 20, 60, NOW() - INTERVAL '1 day')`,
-      [inv1, sn1, inv2, sn2]
+      [inv1, sn1, inv2, sn2],
     );
 
     await query(
@@ -308,14 +366,14 @@ export async function initDatabase() {
               ($4, $5, $6, 'Vikram', '9811122233', 1, NOW() - INTERVAL '26 hours', NOW() - INTERVAL '24 hours', 7200, 'Completed', 160, 60),
               ($7, $8, $9, 'Karan', '9822233344', 1, NOW() - INTERVAL '5 hours', NOW() - INTERVAL '3 hours', 7200, 'Completed', 160, 0),
               ($10, $11, NULL, 'Walk-in', '', 1, NOW() - INTERVAL '6 hours', NOW() - INTERVAL '5 hours 45 minutes', 900, 'Reset', 0, 0)`,
-      [r4, ps5, inv1, r1, ps4, inv2, r3, pc, inv3, r2, ps4]
+      [r4, ps5, inv1, r1, ps4, inv2, r3, pc, inv3, r2, ps4],
     );
 
     await query(
       `INSERT INTO expenses (entry_type, category, description, amount, entry_date)
        VALUES ('expense', 'Electricity', 'Monthly EB bill advance', 4500, CURRENT_DATE - 2),
               ('expense', 'Internet', 'Fiber 1Gbps plan', 1500, CURRENT_DATE - 1),
-              ('income', 'Accessories Sale', 'Sold spare mouse pad', 350, CURRENT_DATE)`
+              ('income', 'Accessories Sale', 'Sold spare mouse pad', 350, CURRENT_DATE)`,
     );
   }
 }

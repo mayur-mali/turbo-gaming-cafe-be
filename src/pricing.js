@@ -15,7 +15,12 @@ export function computeElapsedSec(session, nowMs = Date.now()) {
   return Math.max(0, Math.floor((nowMs - startMs) / 1000) - pausedTotal);
 }
 
-export function computeGamingBreakdown(gameType, elapsedSec, players = 1, startedAt = new Date()) {
+export function computeGamingBreakdown(
+  gameType,
+  elapsedSec,
+  players = 1,
+  startedAt = new Date(),
+) {
   const dayName = DAYS[new Date(startedAt).getDay()];
   const dp = gameType?.day_pricing_json || {};
   const pIdx = Math.max(0, Number(players) - 1);
@@ -60,11 +65,15 @@ export function computeGamingBreakdown(gameType, elapsedSec, players = 1, starte
     fixedTable?.[dayName]?.[pIdx] ??
       fixedTable?.[dayName]?.[0] ??
       gameType?.base_rate_per_hr ??
-      80
+      80,
   );
 
   // Custom milestone pricing
-  if (gameType?.pricing_mode === "custom" && Array.isArray(dp.levels) && dp.custom) {
+  if (
+    gameType?.pricing_mode === "custom" &&
+    Array.isArray(dp.levels) &&
+    dp.custom
+  ) {
     const playerCustom = dp.custom[pIdx]?.[dayName] || dp.custom[0]?.[dayName];
     if (Array.isArray(playerCustom) && dp.levels.length) {
       for (let i = 0; i < dp.levels.length; i++) {
@@ -80,8 +89,10 @@ export function computeGamingBreakdown(gameType, elapsedSec, players = 1, starte
       }
       const maxLvl = Number(dp.levels[dp.levels.length - 1]);
       const maxPrice = Number(playerCustom[dp.levels.length - 1] ?? hourlyRate);
-      const extraUnits = Math.ceil(Math.max(0, effectiveMin - maxLvl) / intervalMin);
-      const unitRate = hourlyRate * (intervalMin / 60);
+      const extraUnits = Math.ceil(
+        Math.max(0, effectiveMin - maxLvl) / intervalMin,
+      );
+      const unitRate = Number(hourlyRate.toFixed(2));
       return {
         cost: Number((maxPrice + extraUnits * unitRate).toFixed(2)),
         units: 1 + extraUnits,
@@ -92,14 +103,19 @@ export function computeGamingBreakdown(gameType, elapsedSec, players = 1, starte
     }
   }
 
-  // Fixed interval ceiling billing (GameBiller exact behavior: minimum 1 unit, rounds up per interval)
+  // Fixed interval ceiling billing (rate card value is the price per billing_interval_min)
   const units = Math.max(1, Math.ceil(effectiveMin / intervalMin));
-  const unitRate = Number((hourlyRate * (intervalMin / 60)).toFixed(2));
+  const unitRate = Number(hourlyRate.toFixed(2));
   const cost = Number((units * unitRate).toFixed(2));
   return { cost, units, intervalMin, unitRate, hourlyRate };
 }
 
-export function computeGamingCost(gameType, elapsedSec, players = 1, startedAt = new Date()) {
+export function computeGamingCost(
+  gameType,
+  elapsedSec,
+  players = 1,
+  startedAt = new Date(),
+) {
   return computeGamingBreakdown(gameType, elapsedSec, players, startedAt).cost;
 }
 
@@ -110,17 +126,22 @@ export function computeAccessoriesCost(accessoriesUsed = [], elapsedSec = 0) {
       .reduce((sum, a) => {
         const qty = Number(a.qty || 1);
         const price = Number(a.price || 0);
-        return sum + (a.billing === "time_based" ? price * hours * qty : price * qty);
+        return (
+          sum + (a.billing === "time_based" ? price * hours * qty : price * qty)
+        );
       }, 0)
-      .toFixed(2)
+      .toFixed(2),
   );
 }
 
 export function computeSnacksCost(snacksUsed = []) {
   return Number(
     snacksUsed
-      .reduce((sum, s) => sum + Number(s.sale_price || 0) * Number(s.qty || 1), 0)
-      .toFixed(2)
+      .reduce(
+        (sum, s) => sum + Number(s.sale_price || 0) * Number(s.qty || 1),
+        0,
+      )
+      .toFixed(2),
   );
 }
 
@@ -143,12 +164,17 @@ export function computeGstSplit({
 
   const disc = Number(discountAmount || 0);
   if (disc > 0) {
-    const keys = ["play", "accessories", "food"].filter((k) => discountOn?.[k] !== false);
+    const keys = ["play", "accessories", "food"].filter(
+      (k) => discountOn?.[k] !== false,
+    );
     const eligibleSum = keys.reduce((s, k) => s + buckets[k], 0);
     if (eligibleSum > 0) {
       const applied = Math.min(disc, eligibleSum);
       for (const k of keys) {
-        buckets[k] = Math.max(0, buckets[k] - applied * (buckets[k] / eligibleSum));
+        buckets[k] = Math.max(
+          0,
+          buckets[k] - applied * (buckets[k] / eligibleSum),
+        );
       }
     }
   }
@@ -160,7 +186,9 @@ export function computeGstSplit({
   let gamingTax = 0;
   let foodTax = 0;
   if (gstEnabled) {
-    gamingTax = Number(((netGaming * Number(gamingTaxPct || 0)) / 100).toFixed(2));
+    gamingTax = Number(
+      ((netGaming * Number(gamingTaxPct || 0)) / 100).toFixed(2),
+    );
     foodTax = Number(((netFood * Number(foodTaxPct || 0)) / 100).toFixed(2));
   }
   const taxAmount = Number((gamingTax + foodTax).toFixed(2));
